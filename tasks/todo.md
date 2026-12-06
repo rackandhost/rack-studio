@@ -3,6 +3,16 @@
 Plan: [`plan.md`](plan.md). Scopes: XS under 1 h, S half a day, M 1 to 2 days, L 2 to 4 days.
 Each task is one commit that leaves the tree compiling and green on `cargo fmt`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test` and `node scripts/check-locales.mjs`. Phases 2 to 5 are coarse: each starts with a spec task and is re-sliced after that spec is approved. V2 is listed at the end.
 
+## Safeguards for every task
+
+These hold whoever does the task, person or model. A task that cannot meet them stops and reports why; it never weakens a check to get green.
+
+1. **Goldens are frozen after B1.** From B2 on, `git diff --stat <B1 commit> -- crates/core/tests/snapshots` prints nothing. A failing golden means the task is wrong, not the golden.
+2. **Existing tests stay untouched until B10.** From B2 to B9, `git diff <B1 commit> -- crates/core/src/transcript.rs crates/app/src/features/session/view_tests.rs` shows no change to test inputs or assertions. Allowed test edits: `Item::Tool` literals (the new fields in B4 and `name` wrapped in `Some(…)` in B5-3, in the `transcript.rs` tests and the helpers listed in B4), and in B8 the form of the listed calls (`apply` / `load_messages` to the mapper plus `apply_event`) with the same JSON and the same assertions. No `#[ignore]`, no deleted test, no relaxed assertion, no new lint suppression.
+3. **One task per session.** The input is that task's text from this file plus the spec section it names; never "do Phase 1".
+4. **Diff review before merging a hard task.** B3, B7 and B9, and every checkpoint, get a review of the diff (not of the conversation) by a reviewer other than the author. Review the tasks that design (SP0, AC0, CG0, BS0) and the ACP protocol tasks (AC2 to AC5) the same way.
+5. **Command output as proof.** The task's final report and commit message include the output of its Verify commands and of the checks in 1 and 2. "It passes" without output does not close a task.
+
 ## Phase 0: fork governance and visible branding
 Runs in parallel with the start of Phase 1, in separate commits.
 
