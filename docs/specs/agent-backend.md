@@ -90,7 +90,7 @@ Dependency rules (extend `architecture.md`): `core` still depends on nothing pro
 
 ## The contract (`backend-model`)
 
-The contract is the shape below, not a final API; the module spec fixes names and fields.
+The contract is the shape below, not a final API; the module spec fixes names and fields. Where they differ, [`backend-model.md`](backend-model.md) wins: its `Event` (`Message`, `Tool`, `Context`, `SessionTitle`, `OptionChanged`, `ShellRun`, …), its `ToolKind` (with `Delete`, `Move`, `Fetch`) and its `Capabilities` replace the rows below. `Ask` and the command catalog (`Commands`) are not events of that enum: they belong to `session-port`. The table stays as the initiative's map of sources. For `session-port`: today `events.rs` and `transcript.rs` read the end of a compaction differently (`events.rs` also checks `cancelled` and `success`), and one `Compaction` event must keep both readings.
 
 **Events (backend → app).** Everything the UI renders is derivable from these:
 

@@ -11,8 +11,10 @@ Only `backend-model` has an approved module spec. The plan is **detailed for `ba
 
 ## Facts the plan relies on (read from the code)
 
-- Callers of `Transcript::apply(&Value)` and `load_messages(&[Value])` outside `transcript.rs`: `session/events.rs:79`; `session/rpc.rs:928` and `:943`; `session/view.rs:4378`; and seven in `session/view_tests.rs` (`load_messages` at 1112 and 6363; `apply` at 3887, 4118, 4129, 6402, 6409). All must move before the old API is deleted.
-- `Item::Tool` is built or matched in about fifteen files. `app` matches on `name` (for example `view.rs:1394`), so a type change of `name` cannot be split by crate: it goes through an accessor first.
+- Callers of `Transcript::apply(&Value)` and `load_messages(&[Value])` outside `transcript.rs`: `session/events.rs:79`; `session/rpc.rs:928` and `:943`; a test in `session/view.rs:4378`; and eight in `session/view_tests.rs` (`load_messages` at 1112 and 6363; `apply` at 3887, 4118, 4129, 6400, 6402, 6409). All must move before the old API is deleted.
+- `Item::Tool` is built or matched in twelve files (`ThreadItem::Tool` in `agents.rs`, `state/desktop/output.rs` and `core/activity.rs` is another type). `app` matches on `name` (for example `view.rs:1394`), so a type change of `name` cannot be split by crate: it goes through an accessor first.
+- `Transcript::apply` ignores `bash_execution_update`, `queue_update`, `session_info_changed` and `thinking_level_changed`; a live `!cmd` goes through `start_shell` (before the `bash` request, `submit.rs`), `shell_output` (`events.rs`) and `finish_shell` (the request's answer).
+- The Desktop capability gates read `supports` and `emits` (about 39 sites); `gentle-core` cannot see `pi_rpc::desktop_rpc::Capabilities`, so `Capabilities::pi` takes a `core` `DesktopOffer`.
 - `PiProcess::spawn` has one production call, `session/lifecycle.rs:461`. `view_tests.rs` (line 5711) already spawns a fake backend.
 - The Desktop sidecar surface is large (`self.desktop.` 53 times in `rpc.rs`, 28 in `events.rs`, 21 in `agents.rs`, plus `state/desktop/*`); `state.rs` is 8,251 lines, `rpc.rs` 1,635. It travels on the same stdin and stdout as its `PiProcess`, so it lives inside `Harness::Pi`.
 - `pi_rpc` is imported by 18 session files, 14 settings, 8 setup, 6 profiles, 5 usage, 5 sessions: setup and onboarding are Pi-coupled.
