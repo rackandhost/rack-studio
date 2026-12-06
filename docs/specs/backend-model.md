@@ -32,7 +32,7 @@ Success is invisible: the Pi path produces exactly the same conversation as befo
 - The ACP mapper (`acp-adapter`; it implements the contract defined here).
 - Hiding UI by capability (`capability-gating`).
 
-`events.rs` keeps working during this module through a call-site adjustment only: it asks the Pi mapper for events and feeds the transcript; its other raw-JSON reads stay until `session-port`.
+`events.rs`, `rpc.rs`, `view.rs` and `view_tests.rs` keep working during this module through call-site adjustments only: they ask the Pi mapper for events and feed the transcript; the other raw-JSON reads in `events.rs` stay until `session-port`.
 
 ## Assumptions
 
@@ -81,7 +81,8 @@ pub enum ToolEvent {
     Started { call: CallId, name: Option<String>, kind: ToolKind, title: Option<String>, input: Value,
               locations: Vec<String> },       // host paths: the adapter translates remote ones
     Updated { call: CallId, status: Option<ToolStatus>, title: Option<String>, input: Option<Value>,
-              locations: Option<Vec<String>>, output: Option<String>, content: Vec<ToolContent> },
+              locations: Option<Vec<String>>, output: Option<String>,
+              content: Option<Vec<ToolContent>> }, // None = unchanged; Some(v) replaces the whole array (ACP `tool_call_update` semantics)
     Ended   { call: CallId, failed: bool, output: String, images: Vec<UserImage>, content: Vec<ToolContent>,
               details: Value, duration_ms: Option<u64>, may_change_files: bool },
 }
@@ -138,13 +139,15 @@ crates/core/src/transcript.rs   # apply_event, no serde_json::Value navigation o
 1. Add `harness::{Event, Capabilities}` with no consumers.
 2. Add `harness::pi` and test it against the goldens in isolation.
 3. Add `Transcript::apply_event`; make `apply(&Value)` a wrapper over `pi::events` + `apply_event`. All existing tests and goldens must pass unchanged.
-4. Switch `events.rs` and `rpc.rs` call sites (the two spots that call `apply` and `load_messages`) to events.
+4. Switch every real caller to events: `session/events.rs:79`, `session/rpc.rs:928` and `:943`, `session/view.rs:4378`, and the seven call sites in `session/view_tests.rs` (`load_messages` at 1112 and 6363, `apply` at 3887, 4118, 4129, 6402, 6409). Deleting `apply` or `load_messages` before all of them move would break `cargo test`.
 5. Migrate the remaining helper signatures (`tools`, `activity`) to model types.
-6. Delete `apply(&Value)`, `load_messages` and any wrapper. Port the tests that fed raw JSON to feed `pi::events` output; the goldens stay as they are.
+6. Delete `apply(&Value)`, `load_messages` and any wrapper. Port the tests that fed raw JSON to feed the mapper's output (`view_tests.rs` included); the goldens stay as they are.
 
 Each step compiles and passes the whole suite before the next starts.
 
-Fixture capture: event streams are not stored in session files, so they are recorded from a real Pi session through a development-only tap in `pi-rpc` (env var, off by default, documented in `docs/development.md`). Recorded streams are scrubbed of paths, tokens and user content before commit. Open question 3 covers whether to add the tap or hand-write the missing streams.
+`Item::Tool.name` becomes optional without a broken commit: first add an accessor (`Item::tool_name() -> Option<&str>`), then move the readers (about fifteen files that build or match `Item::Tool`) to it in small commits while the field is still a `String`, and only then change the field type in a last small commit. Splitting by crate would not compile, because `app` matches on `name` (for example `name == gentle_core::genui::TOOL`).
+
+Fixture capture: event streams are not stored in session files. Real streams are recorded with a wrapper script set as `GENTLE_SHELL_BIN` (see Decision 3), which needs no change to `pi-rpc`; the wrapper is a development aid for Linux or macOS. Until a real Shell with a signed-in provider is available, the baseline goldens come from the 18 existing `transcript.rs` tests, the fake backend in `view_tests.rs` and hand-written complete streams; recorded streams are added to the same suite when available. Streams are scrubbed of paths, tokens and user content before commit.
 
 ## Commands
 
@@ -169,7 +172,7 @@ rg 'event\["' crates/core/src/transcript.rs    # must print nothing at the end o
 ## Boundaries
 
 - Always: keep the Pi path byte-identical in observable behavior; commit baseline goldens before changing logic; one step per commit; keep `core` free of IO, clock and GPUI.
-- Ask first: adding any dependency to `gentle-core`; changing a public `Item` variant beyond the new `Tool` fields and `name` becoming optional; touching `.github/`, `Cargo.*`, `packaging/`; adding the development tap to `pi-rpc`.
+- Ask first: adding any dependency to `gentle-core`; changing a public `Item` variant beyond the new `Tool` fields and `name` becoming optional; touching `.github/`, `Cargo.*`, `packaging/`.
 - Never: put harness-specific names or strings in `harness::event` types; synthesize Pi tool names for other harnesses; interpret Gentle-only data in generic code; leave the `apply(&Value)` wrapper in place; fix unrelated bugs in the same commit (ADR 0003).
 
 ## Success criteria
@@ -197,7 +200,7 @@ Approved on 2026-12-06:
 
 1. ~~Fallback tool names derive from `ToolKind`.~~ **Reversed (technical review, confirmed by the owner):** tool names are never synthesized. `name` is `Option<String>` end to end; `ToolKind` drives the icon and category only; `tools::summarize` falls back to the harness `title` and `ToolContent::Diff`. Evidence: opencode sends `read` with `rawInput.filePath` and no `name`; omp sends `name: "edit"` with `rawInput: {"input": "<hashline>"}`. Neither matches Pi's argument keys, so a Pi-keyed summary arm would render an empty subject even for a real name.
 2. `Extension` carries an opaque `Value` for **in-stream** Gentle events only (`gentle-agents.*` messages, `gentle_ui` and `gentle_design` results, `details.gentleJobs`). The Gentle Desktop RPC channel is not part of this model; it is a sidecar owned by `session-port`.
-3. A development tap in `pi-rpc` records real streams (env var, off by default, documented in `docs/development.md`).
+3. Real Pi streams are captured outside production code: a local wrapper script set as `GENTLE_SHELL_BIN` (`tee -a in.jsonl | gentle-shell "$@" | tee -a out.jsonl`), which also records what the app sends. No change to `pi-rpc`. Where no real Shell and provider are at hand, the goldens start from synthetic fixtures (see Parity plan).
 4. `Item::Custom` stays as it is.
 5. `Shell` (`!cmd`) stays in the generic model, gated by the `inline_shell` capability.
 

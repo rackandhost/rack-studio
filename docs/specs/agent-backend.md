@@ -167,10 +167,10 @@ Each outline is what its own spec must settle. Tasks are sized later by `plannin
 - Characterization first (ADR 0003): record real Pi event streams and `get_messages` payloads as fixtures; assert the resulting `Transcript` is identical before and after.
 
 ### `session-port`
-- The seam has two layers. **Core `Harness`**: conversation, streaming, tools, cancel, permissions and questions, modes and models, basic usage, session list and load. Both drivers implement it. **Gentle Desktop sidecar** (`Option<DesktopChannel>`): the eight `gentle-shell.desktop-rpc/v1` slices (permission, supervision, subscription, config, design, review, sections, reads). It exists only inside the Pi variant and never enters the generic `Event`.
+- The seam has two layers. **Core `Harness`**: conversation, streaming, tools, cancel, permissions and questions, modes and models, basic usage, session list and load. Both drivers implement it. **Gentle Desktop sidecar** (`Option<DesktopChannel>`): the eight `gentle-shell.desktop-rpc/v1` slices (permission, supervision, subscription, config, design, review, sections, reads). It exists only inside `Harness::Pi`, owned by `SessionView`, because it travels multiplexed on the same stdin and stdout as its `PiProcess` (`desktop_rpc.rs`: each call is a standard Pi prompt), so its lifetime is the process's. It never enters the generic `Event`. Window-level screens read it through `Workspace::active_session`, or through the first Pi tab for global settings.
 - `enum Harness { Pi(PiDriver), Acp(AcpDriver) }`, a closed enum rather than a trait object (AGENTS.md: no abstraction without a need; no `async-trait`; exhaustive matches; direct access to the Pi sidecar). It also owns the app-to-harness `Command` and the `Ask` request types, which need the call sites in `rpc.rs` and `submit.rs` in view.
 - `SessionView` state (`Backend`, `Models`, `Usage`, `TurnActivity`, `TodoIsland`, `ExtensionUi`) is fed from `Event`, not from JSON paths; Gentle-only state is fed from the sidecar and from `Extension` events.
-- Saved tabs gain `backend` (kind and launch spec). Absent means Pi, so existing `workspaces.json` loads unchanged.
+- Persistence: `SavedPane` (`crates/app/src/features/workspaces/mod.rs`) gains `harness: Option<SavedHarness>`, absent meaning Pi. `SavedPane.session` stays `Option<PathBuf>` for Pi; an ACP pane keeps its opaque `sessionId` inside `SavedHarness::Acp { harness_id, session_id }`, so an old `workspaces.json` loads unchanged and no path/ID ambiguity exists. The pane stores the harness **id** (resolved to a command at restore time), not a raw command line, so editing the file cannot make the app run an arbitrary command.
 
 ### `pi-adapter`
 - Wraps `PiProcess` and `desktop_rpc`; maps Pi/Gentle messages to `Event`/`Command`; advertises the capability row above.
@@ -178,13 +178,17 @@ Each outline is what its own spec must settle. Tasks are sized later by `plannin
 
 ### `acp-adapter`
 - Launch: command + args per harness (`omp acp`, `opencode acp`, any custom command) through `pi_rpc::command` (Windows no-window flag, login `PATH`, process group on Unix, Job Object on Windows, same process-tree kill rules), in local, WSL2 and command backends.
-- Paths: `session/new` `cwd`, `locations`, diff paths and any `fs/*` path live in the backend's path space. The driver translates host to backend on the way out and backend to host on the way in, with `core::backend` (`distro_path`, `host_path`).
+- Paths: `session/new` `cwd`, `locations`, diff paths and any `fs/*` path live in the backend's path space. The driver translates host to backend with `Backend::path` and backend to host with `Backend::host_path` (`crates/core/src/backend.rs`). `Backend::distro_path` is not the right call: it only handles WSL share paths and returns `None` for Local, Command and `C:\` paths.
 - Types: the `agent-client-protocol-schema` crate. Transport stays the `pi-rpc` pattern: blocking reader and writer threads split on LF, `async-channel` to `smol`, a small bidirectional JSON-RPC dispatcher (the app answers `session/request_permission` and `elicitation/create`). No Tokio.
 - Tolerant parsing: dispatch on `params.update.sessionUpdate` over `Value`, deserialize each known variant separately, ignore unknown ones; one bad update never drops the connection.
 - Initialize with `protocolVersion: 1`; advertise `plan`, `session.notices`, `session.compaction`, boolean config options, elicitation `form`. Do **not** advertise `terminal` or `fs.writeTextFile`. `fs.readTextFile` is decided in the spec (it would let agents see unsaved editor buffers). `images` capability comes from the agent's `promptCapabilities.image`.
 - Auth: reuse local credentials when the agent offers it; terminal-login agents open a terminal tab with the command.
 - Dialect handling observed in the spike: omp steer-as-replace (the superseded prompt's `cancelled` is not shown as a user cancel), opencode steer-as-merge, one `agent_thought_chunk` per token from opencode (coalesce in the drain batch before render), `tool_call` with empty `rawInput` filled by a later update (opencode), no tool `name` (opencode, never synthesized), `todowrite` shim, unsupported `session/delete` and no client title method (hide rename and delete).
 - Tests: recorded frames per harness as fixtures plus a mock ACP agent in-process.
+- Lifecycle: shutdown is `session/cancel` (if a turn is active), close stdin (EOF), a short grace, then terminate the process group (`process_group(0)` and SIGTERM on Unix; `taskkill /T /F` plus the Job Object on Windows). This differs from Pi, whose launcher needs SIGTERM first because Pi drops its handler on stdin EOF.
+- Diagnostics: a stderr ring buffer per tab (like `Backend.stderr` today) and a timeout on `initialize`, `session/new`, `session/load` and `session/list`, so a hung or misconfigured agent shows its real stderr instead of staying on "Starting…".
+- Resume: `preload_session` (reading the Pi `.jsonl` before the process starts) applies to Pi only. An ACP tab shows a loading state until `session/load` or `session/resume` completes and the replay fills the transcript through `Event::Reset`.
+- Before this spec (AC0): a micro-spike against `omp acp` and `opencode acp` for the exact `ContentBlock::Image` shape and for the answer when no credentials exist (`authMethods` and `authenticate`); the first spike did not cover either.
 
 ### `capability-gating`
 - Inventory every feature that reads Pi-only data (Agents panel, Jobs chip, profiles, usage windows, review mode, session rename and delete, queue chip, ODD phase, device and browser detection by tool name) and bind each to a capability.
@@ -232,7 +236,7 @@ Each outline is what its own spec must settle. Tasks are sized later by `plannin
 | Large `session` feature (about 49k lines) makes `session-port` slow and risky | Strangler order: events first, commands second, state third; golden tests at each step |
 | Harness dialects drift (omp already had steering bugs, see its issues #1050, #10707) | Quirks isolated in the adapter, one fixture set per harness, version recorded in the fixture |
 | Upstream keeps changing the files this touches | `fork-governance` sync policy; land `backend-model` and `session-port` early and small |
-| Remote backends (WSL, command) break paths or reachability | ACP `cwd`, `locations`, diff and `fs` paths are translated with `core::backend` (`host_path`, `distro_path`); launching goes through `pi_rpc::command`; tests cover a WSL-style path pair |
+| Remote backends (WSL, command) break paths or reachability | ACP `cwd`, `locations`, diff and `fs` paths are translated with `Backend::path` and `Backend::host_path` (`crates/core/src/backend.rs`); `distro_path` is not enough (WSL shares only, `None` for Local, Command and `C:\`); launching goes through `pi_rpc::command`; tests cover a WSL-style path pair |
 | Unknown ACP update kinds fail whole-notification deserialization | Dispatch on `sessionUpdate` over `Value`, deserialize each known variant on its own, drop unknown ones; a test feeds an unknown kind |
 
 ## Open questions
@@ -240,10 +244,9 @@ Each outline is what its own spec must settle. Tasks are sized later by `plannin
 1. Soft fork or hard fork (ADR-0005). Decides whether the rest of the tree keeps following upstream and whether crates are ever renamed.
 2. Advertise `fs.readTextFile` so agents see unsaved editor buffers? It changes what agents read.
 3. V2: follow-up message format for panel edits on non-Pi backends, and how `app-tools-mcp` reaches agents running in WSL or a container (stdio bridge inside the backend, or `Backend::Local` only).
-4. Which harnesses are officially supported (tested with fixtures) versus best effort through the registry.
-5. Does the Gentle sidecar (`DesktopChannel`) stay owned by `SessionView`, or move to the `Workspace` so global screens can reach it without an active Pi tab?
-6. Should the todo island fall back to `todowrite` parsing for opencode, or stay hidden?
-7. Mixed-workspace global screens (see the table above): is "first Pi tab of the workspace" the right source for Profiles and Usage, or should they read files only?
+4. Which harnesses are officially supported (tested with fixtures). Proposed: `gentle-shell`, `omp` and `opencode`; any other ACP agent (Claude, Codex, Gemini through their adapters) is best effort through a custom command.
+5. Should the todo island fall back to `todowrite` parsing for opencode, or stay hidden?
+6. Mixed-workspace global screens (see the table above): is "first Pi tab of the workspace" the right source for Profiles and Usage, or should they read files only?
 
 ## Appendix A: spike results (2026-12-06)
 
@@ -283,3 +286,12 @@ Technical review, 2026-12-06 (confirmed by the owner):
 6. Capabilities `images` and `inline_shell` added; a rule for mixed workspaces added.
 7. Remote path translation and tolerant ACP parsing added to `acp-adapter`.
 8. ADR-0005: visible branding now, internal identifiers frozen until the soft or hard fork decision.
+
+Second technical review, 2026-12-06 (confirmed by the owner):
+
+9. Persistence moves to `SavedPane.harness: Option<SavedHarness>` (an ACP `sessionId` lives inside it; `SavedPane.session` stays a `PathBuf` for Pi).
+10. Path translation uses `Backend::path` and `Backend::host_path`; `distro_path` only handles WSL shares.
+11. `ToolEvent::Updated.content` is `Option<Vec<ToolContent>>` (ACP replaces the whole array).
+12. Real callers of `apply` and `load_messages` include `view.rs:4378` and `view_tests.rs`.
+13. The `pi-rpc` tap is dropped in favor of a `GENTLE_SHELL_BIN` wrapper; Checkpoint A no longer waits for real recordings.
+14. `DesktopChannel` lives in `Harness::Pi` inside `SessionView`; ACP lifecycle, stderr ring buffer, timeouts and the resume rule are specified; a micro-spike for images and `authenticate` precedes the ACP spec; `cargo deny` joins the dependency gate.

@@ -22,14 +22,18 @@ Not checked: domains, trademark registers, other app stores, and Linux or Homebr
 
 The product is named **Rack Studio**.
 
-Decided (technical review, 2026-12-06): **visible branding now, internal identifiers later.** The window title, icons, desktop entry, app id, README and packaging metadata take the Rack Studio identity. Crate names (`gentle-core`, `pi-rpc`, `gentle-shell-gpui`), the `gentle_core::…` paths and the `GENTLE_SHELL_GPUI_*` environment variables stay frozen. Renaming them is only done if the fork becomes a hard fork.
+Decided (technical review, 2026-12-06): **visible branding now, internal identifiers later.**
+
+- **Changes now (Phase 0):** window title, icons, README, About page, user-facing UI text and packaging display names.
+- **Waits for decision 4 (data migration):** app id, desktop entry, installer names and the data directory.
+- **Frozen until a hard fork:** crate names (`gentle-core`, `pi-rpc`, `gentle-shell-gpui`), the `gentle_core::…` paths and the `GENTLE_SHELL_GPUI_*` environment variables.
 
 Open, to settle before the first renamed release:
 
 1. **Soft fork or hard fork.** A soft fork keeps merging upstream (UI, Git, terminal, canvas fixes). A hard fork stops merging and may then rename crates and variables. Note that the agent-backend work rewrites `session/`, `transcript.rs` and `core/`, so those files will conflict with upstream either way; the choice mainly decides whether the rest of the tree keeps following upstream.
 2. **Binary name.** Proposed `rack-studio`, which a `[[bin]] name` entry can set without renaming the package. A bare `rack` is avoided because of the Ruby ecosystem.
 3. **Rebranding scope.** The Gentleman Programming brand assets (`docs/assets/brand/`, `packaging/icons/`, the pixel rose, README images and video) are replaced. Text that presents Gentle Shell as the product is rewritten; mentions of Gentle Shell as a supported harness stay.
-4. **Identifiers and user data.** App id, desktop entry, installer names and data directory: whether to migrate data from the old locations or start clean.
+4. **Data migration.** Decides the second list above (app id, desktop entry, installer names, data directory): whether Rack Studio adopts the existing `gentle-shell-gpui` data directory or starts clean.
 5. **Upstream.** `upstream` remote exists; rebase or merge policy, and which directories stay untouched to keep merges cheap.
 6. **Attribution.** The MIT license and copyright notices stay, and `CREDITS.md` keeps the upstream credits.
 
