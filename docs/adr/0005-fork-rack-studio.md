@@ -22,17 +22,20 @@ Not checked: domains, trademark registers, other app stores, and Linux or Homebr
 
 The product is named **Rack Studio**.
 
-Open and decided in this ADR's follow-up, before the first renamed release:
+Decided (technical review, 2026-12-06): **visible branding now, internal identifiers later.** The window title, icons, desktop entry, app id, README and packaging metadata take the Rack Studio identity. Crate names (`gentle-core`, `pi-rpc`, `gentle-shell-gpui`), the `gentle_core::…` paths and the `GENTLE_SHELL_GPUI_*` environment variables stay frozen. Renaming them is only done if the fork becomes a hard fork.
 
-1. **Binary and crate names.** Proposed: binary `rack-studio`, crates `rack-studio-*`. A bare `rack` is avoided because of the Ruby ecosystem. A short alias is optional.
-2. **Rebranding scope.** The Gentleman Programming brand assets (`docs/assets/brand/`, `packaging/icons/`, the pixel rose, README images and video) are replaced. Text that presents Gentle Shell as the product is rewritten; mentions of Gentle Shell as a supported backend stay.
-3. **Identifiers.** App id, desktop entry, installer names, data directory and the `GENTLE_SHELL_GPUI_*` environment variables. Whether to migrate existing user data from the old locations or start clean.
-4. **Upstream.** Name of the `upstream` remote, rebase or merge policy, and which directories stay untouched to keep merges cheap.
-5. **Attribution.** The MIT license and copyright notices stay, and `CREDITS.md` keeps the upstream credits.
+Open, to settle before the first renamed release:
+
+1. **Soft fork or hard fork.** A soft fork keeps merging upstream (UI, Git, terminal, canvas fixes). A hard fork stops merging and may then rename crates and variables. Note that the agent-backend work rewrites `session/`, `transcript.rs` and `core/`, so those files will conflict with upstream either way; the choice mainly decides whether the rest of the tree keeps following upstream.
+2. **Binary name.** Proposed `rack-studio`, which a `[[bin]] name` entry can set without renaming the package. A bare `rack` is avoided because of the Ruby ecosystem.
+3. **Rebranding scope.** The Gentleman Programming brand assets (`docs/assets/brand/`, `packaging/icons/`, the pixel rose, README images and video) are replaced. Text that presents Gentle Shell as the product is rewritten; mentions of Gentle Shell as a supported harness stay.
+4. **Identifiers and user data.** App id, desktop entry, installer names and data directory: whether to migrate data from the old locations or start clean.
+5. **Upstream.** `upstream` remote exists; rebase or merge policy, and which directories stay untouched to keep merges cheap.
+6. **Attribution.** The MIT license and copyright notices stay, and `CREDITS.md` keeps the upstream credits.
 
 ## Consequences
 
 - The name does not clash with Mando and fits Rack&Host's brand.
-- Renaming identifiers is a breaking change for anyone who ran the upstream app; the fork starts a new line, so no compatibility shim is added unless decision 3 says otherwise.
+- Renaming identifiers is a breaking change for anyone who ran the upstream app, and renaming crates and `use gentle_core::…` paths conflicts with every upstream merge. Until the soft or hard fork decision below is made, internal names stay.
 - The rebranding should land as its own commits, separate from the `backend-model` and `session-port` work (ADR 0003: no mixing mechanical renames with behavior changes).
 - Trademark and domain checks remain with the owner before a public release.

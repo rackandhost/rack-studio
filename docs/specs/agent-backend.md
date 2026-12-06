@@ -1,6 +1,6 @@
 # Spec: Agent-backend abstraction (harness-agnostic app)
 
-- Status: draft, awaiting review
+- Status: draft, revised after technical review (Appendix B)
 - Scope: capability map and initiative-level spec. Each module in the map gets its own spec (`docs/specs/<module-id>.md`) after the map is approved.
 - Evidence: a throwaway ACP client run against `omp 19.4.6` and `opencode 1.19.6` (appendix A). Its code and logs were deleted; fixtures must be re-recorded (module `acp-adapter`, task 1).
 
@@ -20,10 +20,10 @@ Non-goals:
 
 ## Assumptions
 
-1. The project is a fork named Rack Studio ([ADR-0005](../adr/0005-fork-rack-studio.md)); upstream sync policy and rebranding scope are decided in `fork-governance` before any code lands.
+1. The project is a fork named Rack Studio ([ADR-0005](../adr/0005-fork-rack-studio.md)); visible branding changes now, internal crate and variable names stay until the soft or hard fork decision.
 2. Pi/Gentle behavior is frozen by ADR 0003 (behavior-preserving refactors): this initiative adds a seam, it does not change what Pi users see.
-3. Two implementations now justify a trait (architecture rule 8 required "a boundary that needs substitution, several implementations").
-4. The official `agent-client-protocol` crate (Rust SDK, 1.0) is evaluated first; the app has no Tokio (`smol` only), so the adapter may instead hand-roll JSONL JSON-RPC over the existing `async-channel` transport (`pi-rpc` already does this for Pi).
+3. The seam is a closed `enum Harness { Pi, Acp }`, not a trait (AGENTS.md: no abstraction without a need).
+4. The ACP types come from the `agent-client-protocol-schema` crate. Checked on crates.io (1.22.0): no Tokio in its dependencies, and the full `agent-client-protocol` crate (5.6.1) has Tokio only as a dev-dependency, so `smol` plus the existing `async-channel` transport is enough.
 5. CI cannot run real agents; correctness is proven with recorded frames and a mock ACP agent.
 
 ## Capability map
@@ -32,11 +32,11 @@ Non-goals:
 | --- | --- | --- |
 | `fork-governance` | Name, remotes, upstream sync, license notices, credits; no code | none |
 | `backend-model` | Normalized events and capabilities in `gentle-core` (`gentle_core::harness`); `Transcript` consumes them; Pi JSON mapper | none |
-| `session-port` | Extract the seam in `SessionView`: it drives a backend through the model, not through Pi JSON | `backend-model` |
+| `session-port` | Extract the seam in `SessionView`: a `Harness` enum (Pi or Acp), with the Gentle Desktop sidecar inside the Pi variant | `backend-model` |
 | `pi-adapter` | Existing Pi + Desktop RPC dialect mapped to the model; byte-for-byte behavior parity | `backend-model`, `session-port` |
 | `acp-adapter` | ACP v1 client: launch, JSON-RPC, mapping to the model, dialect quirks of omp and opencode | `backend-model`, `session-port` |
 | `capability-gating` | UI shows only what the active backend's capabilities support; graceful degradation | `session-port` |
-| `app-tools-mcp` | App-hosted MCP server for `gentle_ui`, `gentle-browser`, `gentle-screen`; injected per session | `session-port` |
+| `app-tools-mcp` (V2) | App-hosted MCP tools for `gentle_ui`, `gentle-browser`, `gentle-screen`, designed to reach remote backends | `session-port` |
 | `backend-selection` | Choosing, detecting and launching a harness per tab; setup and onboarding without gentle-pi | `acp-adapter`, `capability-gating` |
 
 Build order:
@@ -55,9 +55,13 @@ flowchart LR
 
 `pi-adapter` ships first and alone: after it the app is identical for users and the seam exists. Everything after is additive.
 
+Milestones:
+- **V1**: `backend-model`, `session-port`, `pi-adapter`, `acp-adapter`, `capability-gating`, `backend-selection`. Pi, omp, opencode and any ACP v1 agent in one workspace; no dead buttons.
+- **V2**: `app-tools-mcp` (and optionally a deep rename if the fork becomes a hard fork).
+
 ## Tech stack
 
-Rust 2024, GPUI + gpui-kit, `serde_json`, `async-channel`, `smol`. New dependency candidate: `agent-client-protocol` (decision in the `acp-adapter` spec; adding a dependency needs a Code Owner review per `docs/security.md`). Hand-rolled MCP server (loopback HTTP) or an MCP crate: decided in `app-tools-mcp`.
+Rust 2024, GPUI + gpui-kit, `serde_json`, `async-channel`, `smol`. New dependency candidate: `agent-client-protocol-schema` (types only, no Tokio; adding a dependency needs a Code Owner review per `docs/security.md`). The full `agent-client-protocol` crate is not needed. MCP (V2) is decided in `app-tools-mcp`.
 
 ## Commands
 
@@ -76,9 +80,9 @@ GENTLE_SHELL_GPUI_DATA_DIR=$(mktemp -d) target/release/gentle-shell-gpui $(mktem
 crates/core/src/harness/          # NEW pure model: event.rs, capabilities.rs, pi.rs (mapper), tests
 crates/core/src/transcript.rs     # consumes harness::Event instead of Pi JSON
 crates/pi-rpc/                    # transport only; the pure Pi JSON mapper lives in core (harness/pi.rs)
-crates/acp/                       # NEW (name TBD in acp-adapter spec): ACP client, no GPUI
-crates/app/src/features/session/  # SessionView talks to a `Harness`
-crates/app/src/features/tools_mcp/# NEW: MCP server hosting app tools
+crates/acp-client/                # NEW: ACP client (schema types, transport, dialects), no GPUI
+crates/app/src/features/session/  # SessionView talks to a `Harness` enum (Pi | Acp)
+# V2: crates/app/src/features/tools_mcp/ (app-hosted MCP tools)
 docs/specs/                       # this file and one spec per module
 ```
 
@@ -104,9 +108,9 @@ The contract is the shape below, not a final API; the module spec fixes names an
 | `Ask` | permission request, or form with schema; answered via a command | `extension_ui_request` | `session/request_permission`, `elicitation/create` |
 | `Notice` | level, text | `notify` | `notice` or an agent message |
 | `Queue` | steering and follow-up lists | `queue_update` | none |
-| `Extension` | opaque JSON, adapter-tagged | Gentle widgets and events | none |
+| `Extension` | opaque JSON, adapter-tagged | In-stream Gentle events (`gentle-agents.*`, `gentle_ui`, `details.gentleJobs`); the Desktop RPC channel is a sidecar, not an event | none |
 
-`ToolKind` is a closed set (read, edit, execute, search, think, other) taken from ACP; the Pi adapter derives it from the tool name. The tool **name** is optional: opencode does not send it.
+`ToolKind` is a closed set (read, edit, execute, search, think, other) taken from ACP; the Pi adapter derives it from the tool name. The tool **name** is optional and never synthesized: opencode does not send it, and omp's `edit` carries arguments that are not Pi's.
 
 **Commands (app → backend):** `Prompt { text, attachments, delivery }`, `Cancel`, `SetOption`, `NewSession`, `LoadSession`, `ListSessions`, `Answer(AskId, outcome)`, `RunSlash`.
 
@@ -124,13 +128,30 @@ The contract is the shape below, not a final API; the module spec fixes names an
 | `compaction` | structured / text | structured | text | text |
 | `permission_modes` | live / restart / none | live | restart (launch flag) | restart (config) |
 | `usage_cost` | bool | yes | yes | yes |
-| `desktop_extensions` | bool (profiles, subscription usage, review mode, config stores) | yes | no | no |
+| `images` | bool (ACP: `promptCapabilities.image`; when false the drop and paste of images is disabled with a notice) | yes | yes (advertised, not exercised in the spike) | yes (advertised, not exercised in the spike) |
+| `inline_shell` | bool (`!cmd` in the composer; no ACP equivalent, the Terminal panel exists) | yes | no | no |
+| `desktop` | bool: the Gentle Desktop sidecar exists (profiles, subscription usage, review mode, config stores, agents and jobs) | yes | no | no |
 
 Invariants:
 1. The model is pure and lives in `gentle-core`; no IO, no clock, no GPUI.
 2. A capability that is absent hides the feature. It is never shown as an empty or broken panel.
 3. The adapter, not the UI, resolves dialect quirks (for example omp's `cancelled` answer to a prompt that a steer superseded must not surface as a user cancel).
-4. Gentle-only data crosses the seam only as `Extension` and is interpreted by Gentle-only code gated on `desktop_extensions`.
+4. Gentle-only data reaches the app in two ways: the Desktop sidecar (Pi variant only) and `Extension` events for in-stream data. Both are interpreted by Gentle-only code gated on the `desktop` capability.
+5. Paths crossing the seam are host paths; adapters translate with `core::backend`.
+
+### Mixed workspaces: global screens
+
+A workspace may hold Pi tabs and ACP tabs at once. Window-level screens read from the active tab through `Workspace::active_session`, so each needs a rule:
+
+| Screen | Active tab is Pi | Active tab is ACP |
+| --- | --- | --- |
+| Agents dock, Jobs chip, Review mode chip | Current behavior (sidecar) | Hidden |
+| Profiles | Current behavior | Applies to Gentle Shell only: reads and writes its files, labeled as such; hidden when the workspace has no Pi tab and no Gentle Shell install |
+| Usage | Current behavior | Local stats for Gentle Shell only, labeled; the ACP tab's own context and cost stay in its composer chips |
+| Sessions | Pi sessions (sidecar or files) | The tab's harness `session/list` and `session/load`, when `sessions.list` is true |
+| Settings | Current behavior | Gentle Shell sections show their data, labeled; harness-specific sections are not offered |
+
+Each screen states which scope it shows (this tab, Gentle Shell, or global). The implementation lives in `capability-gating`.
 
 ## Module outlines
 
@@ -146,8 +167,9 @@ Each outline is what its own spec must settle. Tasks are sized later by `plannin
 - Characterization first (ADR 0003): record real Pi event streams and `get_messages` payloads as fixtures; assert the resulting `Transcript` is identical before and after.
 
 ### `session-port`
-- Introduce the `Harness` seam (start, send command, receive events, shutdown, capabilities) as a trait or an enum (open question 2). It also owns the app-to-harness `Command` and the `Ask` request types, which need the call sites in `rpc.rs` and `submit.rs` in view.
-- `SessionView` state (`Backend`, `Models`, `Usage`, `TurnActivity`, `TodoIsland`, `ExtensionUi`) is fed from `Event`, not from JSON paths.
+- The seam has two layers. **Core `Harness`**: conversation, streaming, tools, cancel, permissions and questions, modes and models, basic usage, session list and load. Both drivers implement it. **Gentle Desktop sidecar** (`Option<DesktopChannel>`): the eight `gentle-shell.desktop-rpc/v1` slices (permission, supervision, subscription, config, design, review, sections, reads). It exists only inside the Pi variant and never enters the generic `Event`.
+- `enum Harness { Pi(PiDriver), Acp(AcpDriver) }`, a closed enum rather than a trait object (AGENTS.md: no abstraction without a need; no `async-trait`; exhaustive matches; direct access to the Pi sidecar). It also owns the app-to-harness `Command` and the `Ask` request types, which need the call sites in `rpc.rs` and `submit.rs` in view.
+- `SessionView` state (`Backend`, `Models`, `Usage`, `TurnActivity`, `TodoIsland`, `ExtensionUi`) is fed from `Event`, not from JSON paths; Gentle-only state is fed from the sidecar and from `Extension` events.
 - Saved tabs gain `backend` (kind and launch spec). Absent means Pi, so existing `workspaces.json` loads unchanged.
 
 ### `pi-adapter`
@@ -155,22 +177,25 @@ Each outline is what its own spec must settle. Tasks are sized later by `plannin
 - Exit gate: no user-visible difference (golden transcripts, existing tests, manual smoke of a real session).
 
 ### `acp-adapter`
-- Launch: command + args per harness (`omp acp`, `opencode acp`, any custom command). Env and cwd as `pi_rpc::command` does today; same process-tree kill rules.
-- Initialize with `protocolVersion: 1`; advertise `plan`, `session.notices`, `session.compaction`, boolean config options, elicitation `form`. Do **not** advertise `terminal` or `fs.writeTextFile`. `fs.readTextFile` is decided in the spec (it would let agents see unsaved editor buffers).
+- Launch: command + args per harness (`omp acp`, `opencode acp`, any custom command) through `pi_rpc::command` (Windows no-window flag, login `PATH`, process group on Unix, Job Object on Windows, same process-tree kill rules), in local, WSL2 and command backends.
+- Paths: `session/new` `cwd`, `locations`, diff paths and any `fs/*` path live in the backend's path space. The driver translates host to backend on the way out and backend to host on the way in, with `core::backend` (`distro_path`, `host_path`).
+- Types: the `agent-client-protocol-schema` crate. Transport stays the `pi-rpc` pattern: blocking reader and writer threads split on LF, `async-channel` to `smol`, a small bidirectional JSON-RPC dispatcher (the app answers `session/request_permission` and `elicitation/create`). No Tokio.
+- Tolerant parsing: dispatch on `params.update.sessionUpdate` over `Value`, deserialize each known variant separately, ignore unknown ones; one bad update never drops the connection.
+- Initialize with `protocolVersion: 1`; advertise `plan`, `session.notices`, `session.compaction`, boolean config options, elicitation `form`. Do **not** advertise `terminal` or `fs.writeTextFile`. `fs.readTextFile` is decided in the spec (it would let agents see unsaved editor buffers). `images` capability comes from the agent's `promptCapabilities.image`.
 - Auth: reuse local credentials when the agent offers it; terminal-login agents open a terminal tab with the command.
-- Dialect handling observed in the spike: omp steer-as-replace, opencode steer-as-merge, one `agent_thought_chunk` per token from opencode (batch before render), `tool_call` with empty `rawInput` filled by a later update (opencode), no tool `name` (opencode), `todowrite` shim, unsupported `session/delete` and no client title method (hide rename and delete).
+- Dialect handling observed in the spike: omp steer-as-replace (the superseded prompt's `cancelled` is not shown as a user cancel), opencode steer-as-merge, one `agent_thought_chunk` per token from opencode (coalesce in the drain batch before render), `tool_call` with empty `rawInput` filled by a later update (opencode), no tool `name` (opencode, never synthesized), `todowrite` shim, unsupported `session/delete` and no client title method (hide rename and delete).
 - Tests: recorded frames per harness as fixtures plus a mock ACP agent in-process.
 
 ### `capability-gating`
 - Inventory every feature that reads Pi-only data (Agents panel, Jobs chip, profiles, usage windows, review mode, session rename and delete, queue chip, ODD phase, device and browser detection by tool name) and bind each to a capability.
 - Result: on an ACP backend the title bar, settings and palette show only supported entries; no dead buttons.
 
-### `app-tools-mcp`
-- The app hosts a loopback HTTP MCP server and passes it in `mcpServers` (`type: "http"`) on `session/new`. Both omp and opencode connected, listed tools and called them with structured arguments.
-- Security (required): bind to `127.0.0.1` on a random port, require a per-run bearer token via `headers`, validate `Origin`, no secrets in tool results, per-tab scoping.
-- Time limit: opencode aborts MCP calls at 60 s (`-32001`). Tools must return within a few seconds. A panel that waits for the user returns "shown" immediately; the user's edits come back as a **follow-up user message**, as `/gentle-ui:event` does today. The follow-up format for non-Pi backends is an open question.
-- Correlation: an MCP call carries its own `progressToken`, not the ACP `toolCallId`. Panels get their own id in arguments and results; the chat card is matched by title plus input. omp presents MCP tools to the client as a fake `bash` command, so the card must not rely on parsing it.
-- The Pi extension path (`gentle-ui.ts`) stays until MCP reaches parity on Pi.
+### `app-tools-mcp` (V2, out of V1)
+- Not part of V1. In V1 the app tools (`gentle_ui`, `gentle-browser`, `gentle-screen`) are hidden for ACP tabs by capability.
+- Why: a loopback HTTP server on the host is unreachable from agents running in WSL2, a container or a VM (`GENTLE_SHELL_GPUI_INSTANCE` is already not passed to those backends). V2 must pick a design that crosses `core::backend`: a small stdio bridge launched inside the same backend as the agent, or a loopback server restricted to `Backend::Local`.
+- Findings that carry over from the spike (local backend): both omp and opencode connect to an HTTP MCP server, list tools and call them with structured arguments; opencode aborts MCP calls at 60 s (`-32001`), so tools return within a few seconds and a panel that waits for the user returns "shown" while the edits come back as a follow-up user message (as `/gentle-ui:event` does today); an MCP call carries its own `progressToken`, not the ACP `toolCallId`, so panels get their own id; omp shows MCP tools to the client as a fake `bash` command.
+- Security when built: bind to loopback on a random port, per-run bearer token via `headers`, validate `Origin`, no secrets in tool results, per-tab scoping, Code Owner security review.
+- The Pi extension path (`gentle-ui.ts`) stays untouched.
 
 ### `backend-selection`
 - Per tab and per workspace default; detection of `omp`, `opencode` and custom commands on the login PATH (`pi_rpc` already probes it for Gentle Shell).
@@ -182,13 +207,13 @@ Each outline is what its own spec must settle. Tasks are sized later by `plannin
 - Pure model and mappers: unit tests in `gentle-core` and the adapters with recorded frames; cases: steer replace and merge, cancel racing a turn end, tool update before start, missing tool name, replay of a loaded session, unknown update kinds (ignored, never fatal).
 - Parity: golden `Transcript` equality for Pi fixtures before and after `session-port`.
 - Capability gating: state tests per capability set (Pi, omp, opencode, empty).
-- MCP: server unit tests plus a smoke test with a real harness; failure case at 60 s timeout.
+- MCP (V2): server unit tests plus a smoke test with a real harness; failure case at 60 s timeout; a remote-backend case.
 - No tests that restate the implementation (repo rule). Real-agent runs are manual smoke, documented in `docs/development.md`.
 
 ## Boundaries
 
 - Always: behavior-preserving steps for the Pi path; fixtures before refactor; `fmt`, `clippy`, `test`, `check-locales` before each commit; every new string in en and es; child processes through `pi_rpc::command`.
-- Ask first: new dependencies (ACP SDK, an MCP crate); changes to `workspaces.json` schema; any change to `.github/`, `packaging/`, `Cargo.*`; advertising ACP `terminal` or `fs.write*`.
+- Ask first: new dependencies (`agent-client-protocol-schema`; an MCP crate in V2); changes to `workspaces.json` schema; any change to `.github/`, `packaging/`, `Cargo.*`; advertising ACP `terminal` or `fs.write*`.
 - Never: break the Pi path to simplify the seam; show a Gentle-only feature against a backend that lacks it; put Gentle-specific logic in the ACP adapter; send secrets or tokens through model-visible content; test against someone's real app (use the isolated data dir).
 
 ## Success criteria
@@ -196,7 +221,7 @@ Each outline is what its own spec must settle. Tasks are sized later by `plannin
 1. After `pi-adapter`: all existing tests pass, golden transcripts match, and a manual session shows no visible difference; CI green on macOS, Windows and Linux.
 2. With `omp acp` and `opencode acp`, a tab can: start, stream text and thinking, show tool cards with diffs, cancel in under one second, switch model and mode, answer a permission request, show context and cost, list and resume a saved session.
 3. With either harness, no screen shows an empty or broken panel; the capability inventory in `capability-gating` is complete and tested.
-4. `gentle_ui` renders a native panel from the app-hosted MCP server on both harnesses; the edit round-trips as a follow-up message without any call lasting over a few seconds.
+4. (V2) `gentle_ui` renders a native panel from an app-hosted MCP server on at least one local backend and on a remote one, with every call returning in a few seconds; in V1 `gentle_ui`, `gentle-browser` and `gentle-screen` are hidden for ACP tabs.
 5. A saved workspace from before the change opens unchanged.
 
 ## Risks
@@ -207,17 +232,18 @@ Each outline is what its own spec must settle. Tasks are sized later by `plannin
 | Large `session` feature (about 49k lines) makes `session-port` slow and risky | Strangler order: events first, commands second, state third; golden tests at each step |
 | Harness dialects drift (omp already had steering bugs, see its issues #1050, #10707) | Quirks isolated in the adapter, one fixture set per harness, version recorded in the fixture |
 | Upstream keeps changing the files this touches | `fork-governance` sync policy; land `backend-model` and `session-port` early and small |
-| MCP loopback server exposes the app to other local processes | Token, loopback, Origin check, per-tab scope; security review by a Code Owner |
+| Remote backends (WSL, command) break paths or reachability | ACP `cwd`, `locations`, diff and `fs` paths are translated with `core::backend` (`host_path`, `distro_path`); launching goes through `pi_rpc::command`; tests cover a WSL-style path pair |
+| Unknown ACP update kinds fail whole-notification deserialization | Dispatch on `sessionUpdate` over `Value`, deserialize each known variant on its own, drop unknown ones; a test feeds an unknown kind |
 
 ## Open questions
 
-1. Binary and crate names, rebranding scope and upstream sync policy (the name, Rack Studio, is fixed in ADR-0005).
-2. Trait object versus an enum `Harness { Pi, Acp }`. The repo rule favors the simplest thing; two variants may not need a trait.
-3. Official ACP SDK versus hand-rolled JSON-RPC (runtime fit with `smol`, dependency review).
-4. Advertise `fs.readTextFile` so agents see unsaved editor buffers? It changes what agents read.
-5. Follow-up message format for panel edits on non-Pi backends.
-6. Which harnesses are officially supported (tested with fixtures) versus best effort through the registry.
-7. Should the todo island fall back to `todowrite` parsing for opencode, or stay hidden?
+1. Soft fork or hard fork (ADR-0005). Decides whether the rest of the tree keeps following upstream and whether crates are ever renamed.
+2. Advertise `fs.readTextFile` so agents see unsaved editor buffers? It changes what agents read.
+3. V2: follow-up message format for panel edits on non-Pi backends, and how `app-tools-mcp` reaches agents running in WSL or a container (stdio bridge inside the backend, or `Backend::Local` only).
+4. Which harnesses are officially supported (tested with fixtures) versus best effort through the registry.
+5. Does the Gentle sidecar (`DesktopChannel`) stay owned by `SessionView`, or move to the `Workspace` so global screens can reach it without an active Pi tab?
+6. Should the todo island fall back to `todowrite` parsing for opencode, or stay hidden?
+7. Mixed-workspace global screens (see the table above): is "first Pi tab of the workspace" the right source for Profiles and Usage, or should they read files only?
 
 ## Appendix A: spike results (2026-12-06)
 
@@ -242,3 +268,18 @@ Single runs per scenario, one model per agent (omp: `anthropic/claude-sonnet-5-5
 | `session/delete` | `Unknown ACP ext method` | `-32601` |
 | Subagents | announced `subagents: {}`; no `subagent_update`; `task` and `wait` are plain tool calls | same; `task` plain tool call |
 | MCP over HTTP | connects, lists, calls; survived a 75 s call; presents tools to the client as a fake `bash` command | connects, lists, calls; 60 s timeout (`-32001`) |
+
+Tool argument shapes seen (they differ from Pi's, which is why tool names are never synthesized): omp `edit` has `name: "edit"` and `rawInput: {"input": "<hashline>"}`; opencode `read` has no `name` and `rawInput: {"filePath": …}`.
+
+## Appendix B: revision log
+
+Technical review, 2026-12-06 (confirmed by the owner):
+
+1. ACP types come from the `agent-client-protocol-schema` crate. Checked on crates.io: its dependencies are `serde`, `serde_json`, `indexmap`, `serde_with`, `strum`, `derive_more` and `anyhow`; the base crate has Tokio only as a dev-dependency. The earlier assumption that Tokio was required was wrong.
+2. Tool names are never synthesized (reverses `backend-model` decision 1).
+3. The seam has two layers: a core `Harness` and a Pi-only Gentle Desktop sidecar.
+4. `Harness` is an enum, not a trait.
+5. `app-tools-mcp` moves to V2: a loopback HTTP server cannot be reached from WSL or command backends (`docs/integrations.md` already says `GENTLE_SHELL_GPUI_INSTANCE` is not passed to them for that reason).
+6. Capabilities `images` and `inline_shell` added; a rule for mixed workspaces added.
+7. Remote path translation and tolerant ACP parsing added to `acp-adapter`.
+8. ADR-0005: visible branding now, internal identifiers frozen until the soft or hard fork decision.

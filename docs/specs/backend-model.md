@@ -1,6 +1,6 @@
 # Spec: `backend-model` (normalized harness events and capabilities)
 
-- Status: approved (2026-12-06)
+- Status: approved (2026-12-06); revised after technical review (decision 1 reversed)
 - Parent: [`agent-backend.md`](agent-backend.md) (capability map; this is the first module, no dependencies)
 - Depends on: none. Unblocks: `session-port`, `pi-adapter`, `acp-adapter`, `capability-gating`.
 
@@ -21,13 +21,13 @@ Success is invisible: the Pi path produces exactly the same conversation as befo
 1. `gentle_core::harness::{Event, Capabilities}` and their supporting types.
 2. `gentle_core::harness::pi`: pure mapper from Pi RPC records and `get_messages` payloads to `Event`s.
 3. `Transcript` consuming `Event` (`apply_event`, history as events); `Item::Tool` carrying the extra fields ACP needs.
-4. Pure helpers that read Pi tool names or Pi JSON and live in `core` (`tools::summarize`, `tools::todo_tasks`) accepting the new `Item::Tool` fields, and `Effects::files_touched` set from the mapper. `TurnActivity::tool_started` / `tool_ended` in `events.rs` read raw JSON in the `app` crate and stay for `session-port`.
+4. Pure helpers that read Pi tool names or Pi JSON and live in `core` (`tools::summarize` via the `ToolView` struct below, `tools::todo_tasks`), and `Effects::files_touched` set from the mapper. `TurnActivity::tool_started` / `tool_ended` in `events.rs` read raw JSON in the `app` crate and stay for `session-port`.
 5. Capabilities constructors for the Pi/Gentle harness (from its Desktop RPC `capabilities` and version).
 6. Golden-parity tests proving the above changed nothing.
 
 ### Out of scope (other modules)
 
-- The app-to-harness `Command` type, the `Ask` request type, the `Harness` trait or enum, and rewriting `SessionView` state and `events.rs` (all `session-port`).
+- The app-to-harness `Command` type, the `Ask` request type, the `Harness` enum, the Gentle Desktop sidecar (`Option<DesktopChannel>`), and rewriting `SessionView` state and `events.rs` (all `session-port`).
 - Process and transport code (`pi-rpc`, the ACP crate).
 - The ACP mapper (`acp-adapter`; it implements the contract defined here).
 - Hiding UI by capability (`capability-gating`).
@@ -63,7 +63,7 @@ pub enum Event {
     SessionTitle(Option<String>),
     OptionChanged(OptionChange),             // model, mode, thinking level
     Notice { level: NoticeLevel, text: String },
-    Extension(ExtensionEvent),               // { source, name, payload: Value }: Gentle-only data
+    Extension(ExtensionEvent),               // { source, name, payload: Value }: in-stream Gentle-only data (not the Desktop RPC channel)
 }
 
 pub enum MessageEvent {
@@ -78,9 +78,10 @@ pub enum BlockEvent {
 }
 
 pub enum ToolEvent {
-    Started { call: CallId, name: Option<String>, kind: ToolKind, title: Option<String>, input: Value },
+    Started { call: CallId, name: Option<String>, kind: ToolKind, title: Option<String>, input: Value,
+              locations: Vec<String> },       // host paths: the adapter translates remote ones
     Updated { call: CallId, status: Option<ToolStatus>, title: Option<String>, input: Option<Value>,
-              output: Option<String>, content: Vec<ToolContent> },
+              locations: Option<Vec<String>>, output: Option<String>, content: Vec<ToolContent> },
     Ended   { call: CallId, failed: bool, output: String, images: Vec<UserImage>, content: Vec<ToolContent>,
               details: Value, duration_ms: Option<u64>, may_change_files: bool },
 }
@@ -92,7 +93,7 @@ Rules that make mapping safe:
 
 1. `index` in `BlockEvent` keeps Pi's `contentIndex` semantics exactly (an `End` replaces the block's text; gaps fill with tool-announcement placeholders). The ACP mapper synthesizes indexes: a new block starts when the kind changes or a tool starts.
 2. `ToolEvent::Updated` or `Ended` for an unknown `call` creates the item (ACP may update before it announces, and replay sends updates only). A second `Started` for the same `call` updates, never duplicates.
-3. `name` is optional (opencode sends none). `Item::Tool.name` stays a `String` and is filled with the harness's own name when present, else a canonical Pi-vocabulary name derived from `kind` (`Execute` gives `bash`, `Read` gives `read`, `Edit` gives `edit`, …) so name-keyed code (`tools::summarize`, device detection, the todo tool) keeps working without a rewrite. The raw display text stays in `title`. See open question 1.
+3. `name` is optional (opencode sends none) and is **never synthesized**: `Item::Tool.name` is `None` when the harness gave none. The harness `title` stays in `title`. Name-keyed code (device detection of `bash` commands, the todo tool, `files_touched`) keys on `name` for Pi and on `kind` plus `input` for generic behavior (`may_change_files` below already does).
 4. `TurnEnded` while tools are running settles them, as Pi's `agent_settled` does today.
 5. Unknown input is dropped by the mapper, never a panic and never an error item.
 6. `may_change_files` is decided by the mapper (Pi: tool name in `edit`, `write`, `bash`; ACP: kind `Edit`, `Delete`, `Move`, `Execute`). `Effects::files_touched` is set from it. This preserves today's exact behavior, including `bash_background` not counting.
@@ -101,11 +102,20 @@ Rules that make mapping safe:
 
 ### Item changes (`transcript.rs`)
 
-`Item::Tool` gains `kind: ToolKind`, `title: Option<String>` and `content: Vec<ToolContent>`; the existing fields stay (`details` is still the Pi payload). `tools::diff_counts` gets a variant that counts from `ToolContent::Diff`, so edit cards show `+N −M` for ACP without parsing text. Nothing else in `Item` changes; the view layer sees the same type.
+`Item::Tool.name` becomes `Option<String>` and the item gains `kind: ToolKind`, `title: Option<String>`, `locations: Vec<String>` (already translated to host paths by the adapter) and `content: Vec<ToolContent>`; the other fields stay (`details` is still the Pi payload). Every site that matches on `name` handles `None`. Nothing else in `Item` changes.
+
+### Tool summaries (`tools.rs`)
+
+`tools::summarize` takes one struct, `ToolView { name: Option<&str>, kind, title: Option<&str>, args: &Value, locations: &[String], content: &[ToolContent], details: &Value }`, instead of six parameters.
+
+1. A Pi-vocabulary arm (`bash`, `edit`, `write`, `read`, `grep`, `find`, `ls`, `todo`, `browser`, `screen`) applies only when `name` matches **and** the keys that arm reads are present (`command` for `bash`, `path` for `edit`, …). Output for Pi is unchanged, byte for byte.
+2. Otherwise the generic path runs: title from the harness `title`, else the formatted name, else the `ToolKind` label; subject from the first location, else the first non-empty of `path`, `filePath`, `command`, `query`, `url`, `pattern`, `prompt`, `task`.
+3. `+N −M` is counted from `ToolContent::Diff` when present; the Pi `details.diff` text path stays for Pi.
+4. `ToolKind` chooses the icon and category label only.
 
 ### Capabilities (`harness/capabilities.rs`)
 
-Plain data, constructed by adapters, read by the UI. Fields as in the parent spec's table: `steer` (`None`, `Native`, `Replace`, `Merge`), `queue_view`, `sessions` (list, load, resume, fork, close, rename, delete), `plan_events`, `ask_user` (none, permission, form), `tool_names`, `subagents`, `jobs`, `compaction` (structured or text), `permission_modes` (live, restart, none), `usage_cost`, `desktop_extensions`.
+Plain data, constructed by adapters, read by the UI. Fields as in the parent spec's table: `steer` (`None`, `Native`, `Replace`, `Merge`), `queue_view`, `sessions` (list, load, resume, fork, close, rename, delete), `plan_events`, `ask_user` (none, permission, form), `tool_names`, `images` (Pi: true; ACP: `promptCapabilities.image`), `inline_shell` (`!cmd`: Pi only), `subagents`, `jobs`, `compaction` (structured or text), `permission_modes` (live, restart, none), `usage_cost`, `desktop` (the Gentle Desktop sidecar is present).
 
 - `Capabilities::none()` is the conservative default: every optional feature off.
 - `Capabilities::pi(desktop: Option<&DesktopCapabilities>, version: Option<&str>)` reproduces what the app decides today from the Desktop RPC `capabilities` list, so the same Shell versions enable the same features. Unknown or still-loading capabilities map to the safe value.
@@ -151,15 +161,16 @@ rg 'event\["' crates/core/src/transcript.rs    # must print nothing at the end o
 
 - **Goldens (parity):** described above; the gate for steps 3 to 6.
 - **Mapper unit tests (`harness/pi.rs`):** one test per record type and each edge: empty `usage` in an early `message_update` keeps the previous numbers; `agent_settled` with a running tool settles it; `toolcall_start` placeholders keep block positions; `text_end` replaces accumulated text; `message_end` with `role: custom` becomes a custom item; an unknown `type` yields no events.
-- **Model rules (`transcript.rs`):** update before start creates the tool; duplicate start does not duplicate; missing `name` falls back by `kind`; `Reset` marks the whole list dirty; `TurnEnded` settles running tools; replayed history ends with `running == false` and no streaming item.
+- **Model rules (`transcript.rs`):** update before start creates the tool; duplicate start does not duplicate; a missing `name` stays `None` and never becomes a Pi name; `Reset` marks the whole list dirty; `TurnEnded` settles running tools; replayed history ends with `running == false` and no streaming item.
+- **Tool summaries (`tools.rs`):** Pi shapes keep exactly today's output (`Edit src/a.rs +12 −3`, `Bash cargo test`); omp `edit` with `{input}` and opencode `read` with `{filePath}` produce a non-empty subject from `title` or the first location; `+N −M` comes from `ToolContent::Diff` when present; a known name with its keys missing falls to the generic path.
 - **Capabilities:** table test of `Capabilities::pi` over Shell versions and Desktop capability lists, including "unknown yet" and "older Shell without Desktop RPC".
 - No tests that only restate a mapping table, copy fields, or check source text (repo rule).
 
 ## Boundaries
 
 - Always: keep the Pi path byte-identical in observable behavior; commit baseline goldens before changing logic; one step per commit; keep `core` free of IO, clock and GPUI.
-- Ask first: adding any dependency to `gentle-core`; changing a public `Item` variant beyond the three new `Tool` fields; touching `.github/`, `Cargo.*`, `packaging/`; adding the development tap to `pi-rpc`.
-- Never: put harness-specific names or strings in `harness::event` types; interpret Gentle-only data in generic code; leave the `apply(&Value)` wrapper in place; fix unrelated bugs in the same commit (ADR 0003).
+- Ask first: adding any dependency to `gentle-core`; changing a public `Item` variant beyond the new `Tool` fields and `name` becoming optional; touching `.github/`, `Cargo.*`, `packaging/`; adding the development tap to `pi-rpc`.
+- Never: put harness-specific names or strings in `harness::event` types; synthesize Pi tool names for other harnesses; interpret Gentle-only data in generic code; leave the `apply(&Value)` wrapper in place; fix unrelated bugs in the same commit (ADR 0003).
 
 ## Success criteria
 
@@ -178,17 +189,17 @@ rg 'event\["' crates/core/src/transcript.rs    # must print nothing at the end o
 | Hidden behavior in `apply` that the goldens do not cover | Goldens come from real recorded streams, not only hand-written; review the old `apply` arm by arm against the mapper |
 | The model drifts toward Pi and ACP needs workarounds | Criterion 7 exercises ACP-shaped input before `acp-adapter` starts; the parent spec's table is the reference |
 | `Event` too coarse for `session-port` | `session-port` may add variants; additive changes to a pure enum are cheap, and `Extension` is the escape hatch for Gentle-only data |
-| Fallback names from `kind` mislead name-keyed Gentle features (ODD phase) on other harnesses | Gentle-only features stay gated by `desktop_extensions` in `capability-gating`; the fallback only keeps generic cards working |
+| Pi-keyed summary arms (`bash`, `edit`, `read`, …) render an empty or wrong subject for other harnesses' arguments | Arms apply only when the name matches **and** the keys they read are present; otherwise the generic path uses `title`, locations and `ToolContent::Diff`; tests use omp's `edit` and opencode's `read` shapes |
 
 ## Decisions (resolved open questions)
 
 Approved on 2026-12-06:
 
-1. Fallback tool names derive from `ToolKind` (`bash`, `read`, `edit`, …); name-keyed helpers keep their signatures.
-2. `Extension` carries an opaque `Value` until `session-port` decides whether Gentle events get types.
+1. ~~Fallback tool names derive from `ToolKind`.~~ **Reversed (technical review, confirmed by the owner):** tool names are never synthesized. `name` is `Option<String>` end to end; `ToolKind` drives the icon and category only; `tools::summarize` falls back to the harness `title` and `ToolContent::Diff`. Evidence: opencode sends `read` with `rawInput.filePath` and no `name`; omp sends `name: "edit"` with `rawInput: {"input": "<hashline>"}`. Neither matches Pi's argument keys, so a Pi-keyed summary arm would render an empty subject even for a real name.
+2. `Extension` carries an opaque `Value` for **in-stream** Gentle events only (`gentle-agents.*` messages, `gentle_ui` and `gentle_design` results, `details.gentleJobs`). The Gentle Desktop RPC channel is not part of this model; it is a sidecar owned by `session-port`.
 3. A development tap in `pi-rpc` records real streams (env var, off by default, documented in `docs/development.md`).
 4. `Item::Custom` stays as it is.
-5. `Shell` (`!cmd`) stays in the generic model.
+5. `Shell` (`!cmd`) stays in the generic model, gated by the `inline_shell` capability.
 
 ## Open questions
 
