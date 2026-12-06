@@ -10,8 +10,40 @@ These hold whoever does the task, person or model. A task that cannot meet them 
 1. **Goldens are frozen after B1.** From B2 on, `git diff --stat <B1 commit> -- crates/core/tests/snapshots` prints nothing. A failing golden means the task is wrong, not the golden.
 2. **Existing tests stay untouched until B10.** From B2 to B9, `git diff <B1 commit> -- crates/core/src/transcript.rs crates/app/src/features/session/view_tests.rs` shows no change to test inputs or assertions. Allowed test edits: `Item::Tool` literals (the new fields in B4 and `name` wrapped in `Some(…)` in B5-3, in the `transcript.rs` tests and the helpers listed in B4), and in B8 the form of the listed calls (`apply` / `load_messages` to the mapper plus `apply_event`) with the same JSON and the same assertions. No `#[ignore]`, no deleted test, no relaxed assertion, no new lint suppression.
 3. **One task per session.** The input is that task's text from this file plus the spec section it names; never "do Phase 1".
-4. **Diff review before merging a hard task.** B3, B7 and B9, and every checkpoint, get a review of the diff (not of the conversation) by a reviewer other than the author. Review the tasks that design (SP0, AC0, CG0, BS0) and the ACP protocol tasks (AC2 to AC5) the same way.
+4. **Diff review before merging a hard task.** Tasks marked "frontier review" or "frontier" in the table below get a review of the diff (not of the conversation) by a reviewer other than the author, and so does every checkpoint.
 5. **Command output as proof.** The task's final report and commit message include the output of its Verify commands and of the checks in 1 and 2. "It passes" without output does not close a task.
+
+### Who does each task
+
+A starting point, not a measurement: adjust it as tasks show where cheaper models fail. "Any model" still follows rules 1 to 5; the review is of the diff.
+
+| Task | Who does it | Review | Why |
+| --- | --- | --- | --- |
+| F1 | Owner | — | Product decisions |
+| F2, F3 | Any model | Owner looks at the result | Assets and text; `check-locales` guards the catalogs |
+| B1 | Any model | Frontier review of the scenario list | Mechanical dump of the old code; the risk is missing coverage and a deliberate break that does not fail |
+| B2 | Any model | — | Types copied from the spec, no logic |
+| B3 | Frontier | Frontier review | Parity details (calls seen from history, final blocks, agent-wake without images, `details` only for `gentle_ui`); goldens do not check it until B7 |
+| B4, B5-1, B5-2, B5-3 | Any model | — | Compiler-guided, exact file lists |
+| B6 | Any model | Frontier review if a Pi summary changes | Clear rules; existing tests catch a changed byte |
+| B7 | Frontier | Frontier review | The parity gate; highest temptation to "fix" a golden |
+| B8 | Any model | — | Closed list of call sites, same JSON and assertions |
+| B9 | Frontier | Frontier review | Reading about 39 gates and deciding what each means is semantic judgment |
+| B10 | Any model | Frontier review | Porting tests can drop assertions |
+| Checkpoints A, B, C | Frontier review | Owner | Gates of the module |
+| SP0, AC0, CG0, BS0, MC0 | Frontier | Owner approves | Specs: design with real trade-offs |
+| SP1 | Any model | Frontier review | Pure encoder with a golden of encoded commands |
+| SP2, SP3a/b/c | Frontier | Frontier review | Large, tangled with the Desktop sidecar |
+| SP4 | Any model | Frontier review | Backward-compatible persistence; the load test guards it |
+| PA1, Checkpoint 2 | Frontier review | Owner | Pi parity gate |
+| AC0-prep | Frontier | — | Spike against real agents; the findings feed a spec |
+| AC1 | Any model | Code Owner, `cargo deny` | New dependency |
+| AC2 to AC5 | Frontier | Frontier review | Bidirectional protocol, concurrency, shutdown, omp and opencode dialects |
+| AC6, Checkpoint 3 | Any model for fixtures; frontier review for the checkpoint | Owner | Recording and wiring fixtures is mechanical; the checkpoint is a gate |
+| CG1 to CG4 | Any model | Frontier review of the first one | Applying the CG0 inventory; the first sets the pattern |
+| CG5, Checkpoint 4 | Any model; frontier review for the checkpoint | Owner | State tests per capability set |
+| BS1 to BS4 | Any model | Frontier review for onboarding (BS3) | Registry, per-tab choice, locales and docs are mechanical; onboarding changes first-run behavior |
+| Final V1 checkpoint | Frontier review | Owner | Release gate |
 
 ## Phase 0: fork governance and visible branding
 Runs in parallel with the start of Phase 1, in separate commits.
